@@ -1,0 +1,166 @@
+version: "3.9"
+
+# ─────────────────────────────────────────────────────────────────────────────
+# BDA Fake News Detection — Docker Compose Stack
+#
+# Services:
+#   zookeeper   — Apache ZooKeeper (Kafka dependency)
+#   kafka       — Apache Kafka broker
+#   kafka-init  — One-shot topic creation
+#   producer    — News ingestion (API + scraping) → Kafka
+#   consumer    — Classification + storage
+#   dashboard   — Streamlit real-time dashboard
+#
+# Usage:
+#   docker compose up --build          # full stack
+#   docker compose up dashboard        # dashboard only (uses file data)
+#   docker compose logs -f consumer    # tail consumer logs
+# ─────────────────────────────────────────────────────────────────────────────
+
+networks:
+  fakewatch:
+    driver: bridge
+
+volumes:
+  kafka_data:
+  output_data:
+
+services:
+
+  # ── ZooKeeper ──────────────────────────────────────────────────────────────
+  zookeeper:
+    image: confluentinc/cp-zookeeper:7.6.0
+    container_name: fw-zookeeper
+    networks: [fakewatch]
+    environment:
+      ZOOKEEPER_CLIENT_PORT: 2181
+      ZOOKEEPER_TICK_TIME:   2000
+    healthcheck:
+      test: ["CMD", "nc", "-z", "localhost", "2181"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  # ── Kafka broker ───────────────────────────────────────────────────────────
+  kafka:
+    image: confluentinc/cp-kafka:7.6.0
+    container_name: fw-kafka
+    networks: [fakewatch]
+    depends_on:
+      zookeeper:
+        condition: service_healthy
+    ports:
+      - "9092:9092"          # accessible from host for dev
+    volumes:
+      - kafka_data:/var/lib/kafka/data
+    environment:
+      KAFKA_BROKER_ID:                        1
+      KAFKA_ZOOKEEPER_CONNECT:                zookeeper:2181
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP:   PLAINTEXT:PLAINTEXT,PLAINTEXT_HOST:PLAINTEXT
+      KAFKA_ADVERTISED_LISTENERS:             PLAINTEXT://kafka:29092,PLAINTEXT_HOST://localhost:9092
+      KAFKA_LISTENERS:                        PLAINTEXT://0.0.0.0:29092,PLAINTEXT_HOST://0.0.0.0:9092
+      KAFKA_INTER_BROKER_LISTENER_NAME:       PLAINTEXT
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE:        "false"
+      KAFKA_LOG_RETENTION_HOURS:              168          # keep 7 days of data
+      KAFKA_LOG_SEGMENT_BYTES:                1073741824
+    healthcheck:
+      test: ["CMD", "kafka-broker-api-versions", "--bootstrap-server", "localhost:9092"]
+      interval: 15s
+      timeout: 10s
+      retries: 10
+
+  # ── Topic initialisation ───────────────────────────────────────────────────
+  kafka-init:
+    image: confluentinc/cp-kafka:7.6.0
+    container_name: fw-kafka-init
+    networks: [fakewatch]
+    depends_on:
+      kafka:
+        condition: service_healthy
+    entrypoint: ["/bin/bash", "-c"]
+    command: |
+      "
+      echo '── Creating Kafka topics ─────────────────────────────'
+      kafka-topics --bootstrap-server kafka:29092 --create --if-not-exists \
+        --topic news-stream  --partitions 3 --replication-factor 1
+      kafka-topics --bootstrap-server kafka:29092 --create --if-not-exists \
+        --topic news-results --partitions 3 --replication-factor 1
+      echo '── Topics created ───────────────────────────────────'
+      kafka-topics --bootstrap-server kafka:29092 --list
+      "
+    restart: "no"
+
+  # ── Python app base image (shared build context) ───────────────────────────
+  producer:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: fakewatch-app:latest
+    container_name: fw-producer
+    networks: [fakewatch]
+    depends_on:
+      kafka-init:
+        condition: service_completed_successfully
+    volumes:
+      - output_data:/app/Output
+    environment:
+      KAFKA_SERVERS:    kafka:29092
+      NEWS_TOPIC:       news-stream
+      POLL_INTERVAL:    "60"
+      NEWSDATA_API_KEY: "${NEWSDATA_API_KEY:-pub_8f97dfaae6934cc0b758f46d2ebfb5dd}"
+      MODEL_BACKEND:    "${MODEL_BACKEND:-heuristic}"
+      GROQ_API_KEY:     "${GROQ_API_KEY:-}"
+      LOG_LEVEL:        "${LOG_LEVEL:-INFO}"
+    command: ["python", "src/producer.py"]
+    restart: unless-stopped
+
+  consumer:
+    image: fakewatch-app:latest
+    container_name: fw-consumer
+    networks: [fakewatch]
+    depends_on:
+      kafka-init:
+        condition: service_completed_successfully
+    volumes:
+      - output_data:/app/Output
+    environment:
+      KAFKA_SERVERS:    kafka:29092
+      NEWS_TOPIC:       news-stream
+      RESULTS_TOPIC:    news-results
+      CONSUMER_GROUP:   fake-news-consumer
+      OUTPUT_DIR:       /app/Output
+      MODEL_BACKEND:    "${MODEL_BACKEND:-heuristic}"
+      GROQ_API_KEY:     "${GROQ_API_KEY:-}"
+      LOG_LEVEL:        "${LOG_LEVEL:-INFO}"
+    command: ["python", "src/consumer.py"]
+    restart: unless-stopped
+
+  dashboard:
+    image: fakewatch-app:latest
+    container_name: fw-dashboard
+    networks: [fakewatch]
+    depends_on:
+      - consumer
+    volumes:
+      - output_data:/app/Output
+    ports:
+      - "8501:8501"
+    environment:
+      KAFKA_SERVERS:    kafka:29092
+      RESULTS_TOPIC:    news-results
+      REFRESH_SECS:     "10"
+      LOG_LEVEL:        "${LOG_LEVEL:-INFO}"
+    command:
+      - "streamlit"
+      - "run"
+      - "src/dashboard.py"
+      - "--server.port=8501"
+      - "--server.address=0.0.0.0"
+      - "--browser.gatherUsageStats=false"
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8501/_stcore/health"]
+      interval: 20s
+      timeout: 10s
+      retries: 5

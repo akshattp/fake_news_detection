@@ -1,0 +1,31 @@
+# ─── Core data science ────────────────────────────────────────────────────────
+pandas>=2.0.0
+numpy>=1.24.0
+scikit-learn>=1.3.0
+matplotlib>=3.7.0
+seaborn>=0.12.0
+
+# ─── Spark (optional; comment out if not using Spark) ────────────────────────
+pyspark>=3.4.0
+findspark>=2.0.1
+
+# ─── Kafka ────────────────────────────────────────────────────────────────────
+kafka-python>=2.0.2
+
+# ─── Web scraping + HTTP ──────────────────────────────────────────────────────
+requests>=2.31.0
+beautifulsoup4>=4.12.0
+lxml>=4.9.0
+
+# ─── Streamlit dashboard ──────────────────────────────────────────────────────
+streamlit>=1.32.0
+plotly>=5.20.0
+
+# ─── Jupyter (for main.ipynb) ─────────────────────────────────────────────────
+jupyter>=1.0.0
+ipykernel>=6.25.0
+
+# ─── Utilities ────────────────────────────────────────────────────────────────
+python-dotenv>=1.0.0
+psutil>=5.9.0
+tqdm>=4.66.0
